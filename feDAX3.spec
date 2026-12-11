@@ -27,9 +27,24 @@ Acoustic Crossfeed Virtualizer, SC4 Volume Leveler, and Lookahead Limiter.
 %install
 install -Dm755 dolby-atmos-gui %{buildroot}%{_bindir}/dolby-atmos-gui
 install -Dm755 dolby-profile %{buildroot}%{_bindir}/dolby-profile
+install -Dm755 dolby-router %{buildroot}%{_bindir}/dolby-router
 install -d %{buildroot}%{_datadir}/fedax3/fedax3
 install -m644 fedax3/*.py %{buildroot}%{_datadir}/fedax3/fedax3/
 install -Dm644 assets/fedax3.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/fedax3.svg
+install -Dm644 /dev/stdin %{buildroot}%{_userunitdir}/fedax3-router.service <<'EOF'
+[Unit]
+Description=feDAX3 PipeWire USB DAC Hotplug & Reboot Router
+After=pipewire.service wireplumber.service filter-chain.service
+Wants=filter-chain.service
+
+[Service]
+ExecStart=/usr/bin/dolby-router
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
 install -Dm644 /dev/stdin %{buildroot}%{_datadir}/applications/dolby-atmos-dax3.desktop <<'EOF'
 [Desktop Entry]
 Name=Dolby Atmos DAX3
@@ -47,6 +62,8 @@ EOF
 %doc README.md
 %{_bindir}/dolby-atmos-gui
 %{_bindir}/dolby-profile
+%{_bindir}/dolby-router
+%{_userunitdir}/fedax3-router.service
 %{_datadir}/fedax3/
 %{_datadir}/icons/hicolor/scalable/apps/fedax3.svg
 %{_datadir}/applications/dolby-atmos-dax3.desktop

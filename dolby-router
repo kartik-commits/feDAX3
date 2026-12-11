@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONF_LINK="$HOME/.config/pipewire/filter-chain.conf.d/10-dolby-atmos-dax3.conf"
+
+route_to_dolby() {
+    [[ -e "$CONF_LINK" ]] || return 0
+    local dolby_idx
+    dolby_idx="$(pactl list short sinks 2>/dev/null | awk '$2 == "effect_input.dolby_dax3" {print $1; exit}')"
+    [[ -n "$dolby_idx" ]] || return 0
+
+    local cur_default
+    cur_default="$(pactl get-default-sink 2>/dev/null || true)"
+    if [[ "$cur_default" != "effect_input.dolby_dax3" ]]; then
+        pactl set-default-sink effect_input.dolby_dax3 2>/dev/null || true
+    fi
+
+    while IFS=$'\t' read -r sid sink_idx client _; do
+        if [[ -n "$sid" && "$sink_idx" != "$dolby_idx" && "$client" != "-" ]]; then
+            pactl move-sink-input "$sid" effect_input.dolby_dax3 2>/dev/null || true
+        fi
+    done < <(pactl list short sink-inputs 2>/dev/null || true)
+}
+
+# Initial wait on login/reboot for filter-chain.service to register
+for _ in {1..15}; do
+    if pactl list short sinks 2>/dev/null | grep -q "effect_input.dolby_dax3"; then
+        route_to_dolby
+        break
+    fi
+    sleep 0.5
+done
+
+# Event-driven hotplug / new-stream routing
+while IFS= read -r line; do
+    case "$line" in
+        *"'new' on sink "*|*"'change' on sink "*|*"'new' on sink-input "*)
+            route_to_dolby
+            ;;
+    esac
+done < <(pactl subscribe 2>/dev/null)

@@ -22,6 +22,7 @@ mkdir -p "$HOME/.local/bin" \
          "$HOME/.local/share/fedax3" \
          "$HOME/.local/share/applications" \
          "$HOME/.local/share/icons/hicolor/scalable/apps" \
+         "$HOME/.config/systemd/user" \
          "$HOME/.config/pipewire/filter-chain/profiles" \
          "$HOME/.config/pipewire/filter-chain.conf.d"
 
@@ -29,7 +30,26 @@ rm -rf "$HOME/.local/share/fedax3/fedax3"
 cp -r "$SCRIPT_DIR/fedax3" "$HOME/.local/share/fedax3/fedax3"
 install -m 755 "$SCRIPT_DIR/dolby-atmos-gui" "$HOME/.local/bin/dolby-atmos-gui"
 install -m 755 "$SCRIPT_DIR/dolby-profile" "$HOME/.local/bin/dolby-profile"
+install -m 755 "$SCRIPT_DIR/dolby-router" "$HOME/.local/bin/dolby-router"
 install -m 644 "$SCRIPT_DIR/assets/fedax3.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/fedax3.svg"
+
+cat > "$HOME/.config/systemd/user/fedax3-router.service" <<EOF
+[Unit]
+Description=feDAX3 PipeWire USB DAC Hotplug & Reboot Router
+After=pipewire.service wireplumber.service filter-chain.service
+Wants=filter-chain.service
+
+[Service]
+ExecStart=$HOME/.local/bin/dolby-router
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now fedax3-router.service
 
 cat > "$HOME/.local/share/applications/dolby-atmos-dax3.desktop" <<EOF
 [Desktop Entry]
