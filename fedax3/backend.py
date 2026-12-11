@@ -22,6 +22,9 @@ def compute_params(cfg: dict) -> dict:
     width_pct = cfg["virtualizer_width"] if cfg["virtualizer"] else 0.0
     # 0% width -> side_gain = 1.0 (0 dB); 100% width -> side_gain = 1.995 (+6 dB)
     side_gain = 10.0 ** ((width_pct / 100.0 * 6.0) / 20.0)
+    # Acoustic headphone crossfeed (0.3 ms delay + 700 Hz lowpass bleed)
+    xfeed_amt = round(0.24 * (width_pct / 100.0), 4)
+    xfeed_main = round(1.0 - 0.12 * (width_pct / 100.0), 4)
 
     leveler_on = cfg.get("leveler", False)
     leveler_amt = cfg.get("leveler_amount", 50.0) if leveler_on else 0.0
@@ -39,6 +42,8 @@ def compute_params(cfg: dict) -> dict:
         "bass_db": round(bass_db, 2),
         "dialog_db": round(dialog_db, 2),
         "side_half": round(0.5 * side_gain, 4),
+        "xfeed_main": xfeed_main,
+        "xfeed_amt": xfeed_amt,
         "leveler_ratio": leveler_ratio,
         "leveler_makeup": leveler_makeup,
         "bands_db": [round(ieq_curve[i] * weight + cfg["geq"][i], 2) for i in range(20)],
@@ -148,6 +153,44 @@ def write_profile_conf(key: str, cfg: dict) -> str:
                         control = {{ "Gain 1" = 1.0 "Gain 2" = 1.0 }}
                     }}
                     {{
+                        type = builtin
+                        name = xfeed_lp_L
+                        label = bq_lowpass
+                        control = {{ "Freq" = 700.0 "Q" = 0.707 }}
+                    }}
+                    {{
+                        type = builtin
+                        name = xfeed_lp_R
+                        label = bq_lowpass
+                        control = {{ "Freq" = 700.0 "Q" = 0.707 }}
+                    }}
+                    {{
+                        type = builtin
+                        name = xfeed_delay_L
+                        label = delay
+                        config = {{ "max-delay" = 0.005 }}
+                        control = {{ "Delay (s)" = 0.0003 "Feedforward" = 1.0 "Feedback" = 0.0 }}
+                    }}
+                    {{
+                        type = builtin
+                        name = xfeed_delay_R
+                        label = delay
+                        config = {{ "max-delay" = 0.005 }}
+                        control = {{ "Delay (s)" = 0.0003 "Feedforward" = 1.0 "Feedback" = 0.0 }}
+                    }}
+                    {{
+                        type = builtin
+                        name = xfeed_L
+                        label = mixer
+                        control = {{ "Gain 1" = {p["xfeed_main"]} "Gain 2" = {p["xfeed_amt"]} }}
+                    }}
+                    {{
+                        type = builtin
+                        name = xfeed_R
+                        label = mixer
+                        control = {{ "Gain 1" = {p["xfeed_main"]} "Gain 2" = {p["xfeed_amt"]} }}
+                    }}
+                    {{
                         type = ladspa
                         name = leveler
                         plugin = sc4_1882
@@ -184,8 +227,16 @@ def write_profile_conf(key: str, cfg: dict) -> str:
                     {{ output = "side:Out" input = "out_L_mix:In 2" }}
                     {{ output = "mid:Out" input = "out_R_mix:In 1" }}
                     {{ output = "inv_side:Out" input = "out_R_mix:In 2" }}
-                    {{ output = "out_L_mix:Out" input = "leveler:Left input" }}
-                    {{ output = "out_R_mix:Out" input = "leveler:Right input" }}
+                    {{ output = "out_L_mix:Out" input = "xfeed_lp_L:In" }}
+                    {{ output = "xfeed_lp_L:Out" input = "xfeed_delay_L:In" }}
+                    {{ output = "out_R_mix:Out" input = "xfeed_lp_R:In" }}
+                    {{ output = "xfeed_lp_R:Out" input = "xfeed_delay_R:In" }}
+                    {{ output = "out_L_mix:Out" input = "xfeed_L:In 1" }}
+                    {{ output = "xfeed_delay_R:Out" input = "xfeed_L:In 2" }}
+                    {{ output = "out_R_mix:Out" input = "xfeed_R:In 1" }}
+                    {{ output = "xfeed_delay_L:Out" input = "xfeed_R:In 2" }}
+                    {{ output = "xfeed_L:Out" input = "leveler:Left input" }}
+                    {{ output = "xfeed_R:Out" input = "leveler:Right input" }}
                     {{ output = "leveler:Left output" input = "limiter:Input 1" }}
                     {{ output = "leveler:Right output" input = "limiter:Input 2" }}'''
 
@@ -322,6 +373,10 @@ def _live_update_params(node_id: str, cfg: dict) -> bool:
         f'"dialog_R:Gain" {p["dialog_db"]}',
         f'"side:Gain 1" {p["side_half"]}',
         f'"side:Gain 2" {p["side_half"]}',
+        f'"xfeed_L:Gain 1" {p["xfeed_main"]}',
+        f'"xfeed_L:Gain 2" {p["xfeed_amt"]}',
+        f'"xfeed_R:Gain 1" {p["xfeed_main"]}',
+        f'"xfeed_R:Gain 2" {p["xfeed_amt"]}',
         f'"leveler:Ratio (1:n)" {p["leveler_ratio"]}',
         f'"leveler:Makeup gain (dB)" {p["leveler_makeup"]}',
     ]
