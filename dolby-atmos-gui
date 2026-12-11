@@ -339,16 +339,66 @@ def _find_dolby_node_id() -> str | None:
     return None
 
 
-def _route_all_to_dolby() -> None:
+def _list_sinks() -> list[tuple[str, str, str]]:
+    try:
+        out = subprocess.check_output(["pactl", "list", "short", "sinks"], text=True)
+        sinks = []
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 5:
+                sinks.append((parts[0], parts[1], parts[4]))
+        return sinks
+    except Exception:
+        return []
+
+
+def _remember_hw_sink(state: dict) -> None:
+    sinks = _list_sinks()
+    names = {name for _, name, _ in sinks}
+    try:
+        cur = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
+        if cur and cur != "effect_input.dolby_dax3" and cur in names:
+            if state.get("last_hw_sink") != cur:
+                state["last_hw_sink"] = cur
+                save_state(state)
+            return
+    except Exception:
+        pass
+    if not state.get("last_hw_sink"):
+        # Fallback: pick first RUNNING non-Dolby sink
+        for _, name, status in sinks:
+            if name != "effect_input.dolby_dax3" and status == "RUNNING":
+                state["last_hw_sink"] = name
+                save_state(state)
+                return
+
+
+def _restore_hw_sink(state: dict) -> None:
+    sinks = _list_sinks()
+    non_dolby = [(idx, name, status) for idx, name, status in sinks if name != "effect_input.dolby_dax3"]
+    if not non_dolby:
+        return
+    saved = state.get("last_hw_sink")
+    target = next((name for _, name, _ in non_dolby if name == saved), None)
+    if not target:
+        target = next((name for _, name, status in non_dolby if status == "RUNNING"), non_dolby[0][1])
+    subprocess.run(["pactl", "set-default-sink", target], check=False)
+    try:
+        inputs_out = subprocess.check_output(["pactl", "list", "short", "sink-inputs"], text=True)
+        for line in inputs_out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3 and parts[2] != "-":
+                subprocess.run(["pactl", "move-sink-input", parts[0], target], check=False)
+    except Exception:
+        pass
+
+
+def _route_all_to_dolby(state: dict) -> None:
+    _remember_hw_sink(state)
     subprocess.run(["pactl", "set-default-sink", "effect_input.dolby_dax3"], check=False)
     try:
-        sinks_out = subprocess.check_output(["pactl", "list", "short", "sinks"], text=True)
-        dolby_idx = None
-        for line in sinks_out.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 2 and parts[1] == "effect_input.dolby_dax3":
-                dolby_idx = parts[0]
-                break
+        sinks = _list_sinks()
+        dolby_idx = next((idx for idx, name, _ in sinks if name == "effect_input.dolby_dax3"), None)
         if not dolby_idx:
             return
         inputs_out = subprocess.check_output(["pactl", "list", "short", "sink-inputs"], text=True)
@@ -384,6 +434,7 @@ def _live_update_params(node_id: str, cfg: dict) -> bool:
 
 def apply_backend(state: dict) -> None:
     if not state["enabled"]:
+        _restore_hw_sink(state)
         if os.path.lexists(CONF_LINK):
             os.remove(CONF_LINK)
         subprocess.run(["systemctl", "--user", "stop", "filter-chain.service"], check=False)
@@ -400,14 +451,15 @@ def apply_backend(state: dict) -> None:
     # Prefer live zero-dropout parameter update if filter-chain is already running
     node_id = _find_dolby_node_id()
     if node_id and _live_update_params(node_id, cfg):
-        _route_all_to_dolby()
+        _route_all_to_dolby(state)
         return
 
+    _remember_hw_sink(state)
     subprocess.run(["systemctl", "--user", "reset-failed", "filter-chain.service"], check=False)
     subprocess.run(["systemctl", "--user", "enable", "--now", "filter-chain.service"], check=False)
     subprocess.run(["systemctl", "--user", "restart", "filter-chain.service"], check=False)
     subprocess.run(["sleep", "0.4"], check=False)
-    _route_all_to_dolby()
+    _route_all_to_dolby(state)
 
 
 class DolbyWindow(Adw.ApplicationWindow):
