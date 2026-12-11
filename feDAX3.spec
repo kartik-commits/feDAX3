@@ -1,0 +1,56 @@
+Name:           feDAX3
+Version:        1.0.0
+Release:        1%{?dist}
+Summary:        Dolby Atmos DAX3 DSP pipeline and GTK4 GUI for PipeWire
+
+License:        MIT
+URL:            https://github.com/kartik-commits/feDAX3
+Source0:        %{name}-%{version}.tar.gz
+BuildArch:      noarch
+
+Requires:       python3
+Requires:       python3-gobject
+Requires:       gtk4
+Requires:       libadwaita
+Requires:       pipewire
+Requires:       pulseaudio-utils
+Requires:       ladspa-swh-plugins
+
+%description
+Dolby Atmos DAX3 DSP pipeline and native GTK4/Libadwaita GUI for Fedora PipeWire,
+featuring 4 profiles, 20-band Graphic EQ, Intelligent EQ, Bass/Dialogue Enhancers,
+Acoustic Crossfeed Virtualizer, SC4 Volume Leveler, and Lookahead Limiter.
+
+%prep
+%autosetup
+
+%install
+install -Dm755 dolby-atmos-gui %{buildroot}%{_bindir}/dolby-atmos-gui
+install -Dm755 dolby-profile %{buildroot}%{_bindir}/dolby-profile
+install -d %{buildroot}%{_datadir}/fedax3/fedax3
+install -m644 fedax3/*.py %{buildroot}%{_datadir}/fedax3/fedax3/
+install -Dm644 assets/fedax3.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/fedax3.svg
+install -Dm644 /dev/stdin %{buildroot}%{_datadir}/applications/dolby-atmos-dax3.desktop <<'EOF'
+[Desktop Entry]
+Name=Dolby Atmos DAX3
+Comment=Dolby Atmos DAX3 Equalizer & Spatializer for PipeWire
+Exec=/usr/bin/dolby-atmos-gui
+Icon=fedax3
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Mixer;Settings;
+Keywords=Dolby;Atmos;DAX3;Equalizer;PipeWire;Audio;
+EOF
+
+%files
+%license LICENSE
+%doc README.md
+%{_bindir}/dolby-atmos-gui
+%{_bindir}/dolby-profile
+%{_datadir}/fedax3/
+%{_datadir}/icons/hicolor/scalable/apps/fedax3.svg
+%{_datadir}/applications/dolby-atmos-dax3.desktop
+
+%changelog
+* Fri Dec 11 2026 Kartik Lashkare <lashkare@duck.com> - 1.0.0-1
+- Initial v1.0.0 Fedora RPM package

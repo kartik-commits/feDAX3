@@ -6,7 +6,8 @@ import sys
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
 _SHARE = os.path.expanduser("~/.local/share/fedax3")
-for _p in (_HERE, _SHARE):
+_SYS_SHARE = "/usr/share/fedax3"
+for _p in (_HERE, _SHARE, _SYS_SHARE):
     if os.path.isdir(os.path.join(_p, "fedax3")) and _p not in sys.path:
         sys.path.insert(0, _p)
         break
