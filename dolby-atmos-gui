@@ -122,6 +122,11 @@ def compute_params(cfg: dict) -> dict:
     side_gain = 10.0 ** ((width_pct / 100.0 * 6.0) / 20.0)
 
     # Gentle headroom trim; fastLookaheadLimiter smoothly tames bass peaks without hard clipping
+    leveler_on = cfg.get("leveler", False)
+    leveler_amt = cfg.get("leveler_amount", 50.0) if leveler_on else 0.0
+    leveler_ratio = round(1.0 + 3.0 * (leveler_amt / 100.0), 2) if leveler_on else 1.0
+    leveler_makeup = round(6.0 * (leveler_amt / 100.0), 2) if leveler_on else 0.0
+
     max_boost = max(0.0, bass_db) + max(0.0, dialog_db) * 0.35 + max(
         0.0,
         max(ieq_curve[i] * weight + cfg["geq"][i] for i in range(20)),
@@ -132,6 +137,8 @@ def compute_params(cfg: dict) -> dict:
         "bass_db": round(bass_db, 2),
         "dialog_db": round(dialog_db, 2),
         "side_half": round(0.5 * side_gain, 4),
+        "leveler_ratio": leveler_ratio,
+        "leveler_makeup": leveler_makeup,
         "bands_db": [round(ieq_curve[i] * weight + cfg["geq"][i], 2) for i in range(20)],
     }
 
@@ -240,6 +247,21 @@ def write_profile_conf(key: str, cfg: dict) -> str:
                     }}
                     {{
                         type = ladspa
+                        name = leveler
+                        plugin = sc4_1882
+                        label = sc4
+                        control = {{
+                            "RMS/peak" = 0.25
+                            "Attack time (ms)" = 40.0
+                            "Release time (ms)" = 350.0
+                            "Threshold level (dB)" = -20.0
+                            "Ratio (1:n)" = {p["leveler_ratio"]}
+                            "Knee radius (dB)" = 6.0
+                            "Makeup gain (dB)" = {p["leveler_makeup"]}
+                        }}
+                    }}
+                    {{
+                        type = ladspa
                         name = limiter
                         plugin = fast_lookahead_limiter_1913
                         label = fastLookaheadLimiter
@@ -260,8 +282,10 @@ def write_profile_conf(key: str, cfg: dict) -> str:
                     {{ output = "side:Out" input = "out_L_mix:In 2" }}
                     {{ output = "mid:Out" input = "out_R_mix:In 1" }}
                     {{ output = "inv_side:Out" input = "out_R_mix:In 2" }}
-                    {{ output = "out_L_mix:Out" input = "limiter:Input 1" }}
-                    {{ output = "out_R_mix:Out" input = "limiter:Input 2" }}'''
+                    {{ output = "out_L_mix:Out" input = "leveler:Left input" }}
+                    {{ output = "out_R_mix:Out" input = "leveler:Right input" }}
+                    {{ output = "leveler:Left output" input = "limiter:Input 1" }}
+                    {{ output = "leveler:Right output" input = "limiter:Input 2" }}'''
 
     label = f"Dolby Atmos DAX3 ({cfg['label']})"
     conf = f'''# {label}
@@ -347,6 +371,8 @@ def _live_update_params(node_id: str, cfg: dict) -> bool:
         f'"dialog_R:Gain" {p["dialog_db"]}',
         f'"side:Gain 1" {p["side_half"]}',
         f'"side:Gain 2" {p["side_half"]}',
+        f'"leveler:Ratio (1:n)" {p["leveler_ratio"]}',
+        f'"leveler:Makeup gain (dB)" {p["leveler_makeup"]}',
     ]
     for idx, gain in enumerate(p["bands_db"]):
         kv.append(f'"ieq_{idx+1}_L:Gain" {gain}')
@@ -455,6 +481,11 @@ class DolbyWindow(Adw.ApplicationWindow):
         )
         feat_group.add(self.bass_row)
 
+        self.leveler_row, self.leveler_scale = self._make_feature_row(
+            "Volume Leveler", "Adaptive loudness leveling (SC4)", 0, 100, 5, "%"
+        )
+        feat_group.add(self.leveler_row)
+
         # 20-Band Graphic Equalizer
         geq_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         geq_title = Gtk.Label(label="20-Band Graphic Equalizer", xalign=0, hexpand=True)
@@ -539,6 +570,8 @@ class DolbyWindow(Adw.ApplicationWindow):
         self.dialog_scale.set_value(cfg["dialog_db"])
         self.bass_row.set_active(cfg["bass"])
         self.bass_scale.set_value(cfg["bass_db"])
+        self.leveler_row.set_active(cfg.get("leveler", False))
+        self.leveler_scale.set_value(cfg.get("leveler_amount", 50.0))
         for i, val in enumerate(cfg["geq"]):
             self.geq_scales[i].set_value(val)
             self.geq_val_labels[i].set_text(f"{val:+.1f}")
@@ -594,6 +627,8 @@ class DolbyWindow(Adw.ApplicationWindow):
         cfg["dialog_db"] = round(self.dialog_scale.get_value(), 2)
         cfg["bass"] = self.bass_row.get_active()
         cfg["bass_db"] = round(self.bass_scale.get_value(), 2)
+        cfg["leveler"] = self.leveler_row.get_active()
+        cfg["leveler_amount"] = round(self.leveler_scale.get_value(), 1)
         self._schedule_apply()
 
     def on_geq_changed(self, scale, idx):
