@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+"""Dolby Atmos DAX3 — PipeWire GUI Controller for Fedora."""
+
+import json
+import os
+import subprocess
+import threading
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+STATE_DIR = os.path.expanduser("~/.config/dolby-atmos-dax3")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+PROFILES_DIR = os.path.expanduser("~/.config/pipewire/filter-chain/profiles")
+CONF_LINK = os.path.expanduser("~/.config/pipewire/filter-chain.conf.d/10-dolby-atmos-dax3.conf")
+
+BAND_FREQS = [
+    47, 141, 234, 328, 469, 656, 844, 1031, 1313, 1688,
+    2250, 3000, 3750, 4688, 5813, 7125, 9000, 11250, 13875, 19688,
+]
+
+
+def freq_label(hz: int) -> str:
+    return f"{hz / 1000:.1f}k" if hz >= 1000 else str(hz)
+
+
+# DAX3 Intelligent EQ curves (from dax-default.xml, scaled from Q4 1/16 dB)
+IEQ_PRESETS = {
+    "off": [0.0] * 20,
+    "detailed": [-26.1875, -6.375, 4.9375, 7.125, 7.0625, 10.0, 10.25, 6.375, 4.1875, 4.5625, 5.9375, 7.125, 4.0, 4.1875, 2.4375, -4.125, -2.125, -6.5, -14.75, -25.6875],
+    "balanced": [9.8125, 10.4375, 13.625, 13.625, 12.6875, 11.75, 12.0, 12.0, 12.8125, 13.3125, 13.625, 13.0625, 12.0625, 9.9375, 8.375, 6.0625, 4.4375, 1.375, -5.625, -17.6875],
+    "warm": [4.1875, 6.1875, 10.6875, 10.1875, 10.5, 12.4375, 11.8125, 14.25, 13.125, 13.3125, 12.1875, 11.4375, 10.3125, 8.5, 6.25, 3.6875, 2.125, 0.4375, -3.375, -14.6875],
+}
+
+DEFAULT_STATE = {
+    "enabled": True,
+    "active_profile": "dynamic",
+    "profiles": {
+        "dynamic": {
+            "label": "Dynamic",
+            "ieq": "balanced",
+            "ieq_weight": 0.375,
+            "virtualizer": True,
+            "virtualizer_width": 50.0,
+            "dialog": True,
+            "dialog_db": 1.5,
+            "bass": True,
+            "bass_db": 6.0,
+            "geq": [0.0] * 20,
+        },
+        "movie": {
+            "label": "Movie",
+            "ieq": "balanced",
+            "ieq_weight": 0.20,
+            "virtualizer": True,
+            "virtualizer_width": 75.0,
+            "dialog": True,
+            "dialog_db": 2.5,
+            "bass": True,
+            "bass_db": 6.0,
+            "geq": [0.0] * 20,
+        },
+        "music": {
+            "label": "Music",
+            "ieq": "balanced",
+            "ieq_weight": 0.25,
+            "virtualizer": False,
+            "virtualizer_width": 25.0,
+            "dialog": False,
+            "dialog_db": 0.0,
+            "bass": True,
+            "bass_db": 4.5,
+            "geq": [0.0] * 20,
+        },
+        "custom": {
+            "label": "Custom",
+            "ieq": "warm",
+            "ieq_weight": 0.375,
+            "virtualizer": True,
+            "virtualizer_width": 50.0,
+            "dialog": True,
+            "dialog_db": 1.5,
+            "bass": False,
+            "bass_db": 0.0,
+            "geq": [0.0] * 20,
+        },
+    },
+}
+
+
+def load_state() -> dict:
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE) as f:
+                data = json.load(f)
+            if "profiles" in data and "active_profile" in data:
+                return data
+        except Exception:
+            pass
+    return json.loads(json.dumps(DEFAULT_STATE))
+
+
+def save_state(state: dict) -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2)
+
+
+def db_to_lin(db: float) -> float:
+    return round(10.0 ** (db / 20.0), 4)
+
+
+def compute_params(cfg: dict) -> dict:
+    ieq_curve = IEQ_PRESETS.get(cfg["ieq"], [0.0] * 20)
+    weight = cfg.get("ieq_weight", 0.375)
+    bass_db = cfg["bass_db"] if cfg["bass"] else 0.0
+    dialog_db = cfg["dialog_db"] if cfg["dialog"] else 0.0
+    width_pct = cfg["virtualizer_width"] if cfg["virtualizer"] else 0.0
+    # 0% width -> side_gain = 1.0 (0 dB); 100% width -> side_gain = 1.995 (+6 dB)
+    side_gain = 10.0 ** ((width_pct / 100.0 * 6.0) / 20.0)
+
+    # Gentle headroom trim; fastLookaheadLimiter smoothly tames bass peaks without hard clipping
+    max_boost = max(0.0, bass_db) + max(0.0, dialog_db) * 0.35 + max(
+        0.0,
+        max(ieq_curve[i] * weight + cfg["geq"][i] for i in range(20)),
+    )
+    pregain_db = -min(4.5, max(1.0, max_boost * 0.25))
+    return {
+        "pregain_lin": db_to_lin(pregain_db),
+        "bass_db": round(bass_db, 2),
+        "dialog_db": round(dialog_db, 2),
+        "side_half": round(0.5 * side_gain, 4),
+        "bands_db": [round(ieq_curve[i] * weight + cfg["geq"][i], 2) for i in range(20)],
+    }
+
+
+def write_profile_conf(key: str, cfg: dict) -> str:
+    os.makedirs(PROFILES_DIR, exist_ok=True)
+    p = compute_params(cfg)
+
+    def build_channel(ch: str):
+        nodes = []
+        links = []
+        pg = f"pregain_{ch}"
+        nodes.append(
+            f'''                    {{
+                        type = builtin
+                        name = {pg}
+                        label = mixer
+                        control = {{ "Gain 1" = {p["pregain_lin"]} }}
+                    }}'''
+        )
+        prev = pg
+        prev_port = f"{pg}:In 1"
+
+        b = f"bass_enhancer_{ch}"
+        nodes.append(
+            f'''                    {{
+                        type = builtin
+                        name = {b}
+                        label = bq_lowshelf
+                        control = {{ "Freq" = 160.0 "Q" = 0.707 "Gain" = {p["bass_db"]} }}
+                    }}'''
+        )
+        links.append(f'                    {{ output = "{prev}:Out" input = "{b}:In" }}')
+        prev = b
+
+        for idx, freq in enumerate(BAND_FREQS):
+            gain = p["bands_db"][idx]
+            if idx == 0:
+                lbl, q = "bq_lowshelf", 0.707
+            elif idx == len(BAND_FREQS) - 1:
+                lbl, q = "bq_highshelf", 0.707
+            else:
+                lbl, q = "bq_peaking", 2.2
+            eq = f"ieq_{idx+1}_{ch}"
+            nodes.append(
+                f'''                    {{
+                        type = builtin
+                        name = {eq}
+                        label = {lbl}
+                        control = {{ "Freq" = {float(freq)} "Q" = {q} "Gain" = {gain} }}
+                    }}'''
+            )
+            links.append(f'                    {{ output = "{prev}:Out" input = "{eq}:In" }}')
+            prev = eq
+
+        d = f"dialog_{ch}"
+        nodes.append(
+            f'''                    {{
+                        type = builtin
+                        name = {d}
+                        label = bq_peaking
+                        control = {{ "Freq" = 2500.0 "Q" = 1.2 "Gain" = {p["dialog_db"]} }}
+                    }}'''
+        )
+        links.append(f'                    {{ output = "{prev}:Out" input = "{d}:In" }}')
+        prev = d
+
+        return nodes, links, prev_port, prev
+
+    nl, ll, in_l, out_l = build_channel("L")
+    nr, lr, in_r, out_r = build_channel("R")
+
+    ms_nodes = f'''                    {{
+                        type = builtin
+                        name = inv_R
+                        label = invert
+                    }}
+                    {{
+                        type = builtin
+                        name = mid
+                        label = mixer
+                        control = {{ "Gain 1" = 0.5 "Gain 2" = 0.5 }}
+                    }}
+                    {{
+                        type = builtin
+                        name = side
+                        label = mixer
+                        control = {{ "Gain 1" = {p["side_half"]} "Gain 2" = {p["side_half"]} }}
+                    }}
+                    {{
+                        type = builtin
+                        name = inv_side
+                        label = invert
+                    }}
+                    {{
+                        type = builtin
+                        name = out_L_mix
+                        label = mixer
+                        control = {{ "Gain 1" = 1.0 "Gain 2" = 1.0 }}
+                    }}
+                    {{
+                        type = builtin
+                        name = out_R_mix
+                        label = mixer
+                        control = {{ "Gain 1" = 1.0 "Gain 2" = 1.0 }}
+                    }}
+                    {{
+                        type = ladspa
+                        name = limiter
+                        plugin = fast_lookahead_limiter_1913
+                        label = fastLookaheadLimiter
+                        control = {{
+                            "Input gain (dB)" = 0.0
+                            "Limit (dB)" = -0.5
+                            "Release time (s)" = 0.08
+                        }}
+                    }}'''
+
+    ms_links = f'''                    {{ output = "{out_r}:Out" input = "inv_R:In" }}
+                    {{ output = "{out_l}:Out" input = "mid:In 1" }}
+                    {{ output = "{out_r}:Out" input = "mid:In 2" }}
+                    {{ output = "{out_l}:Out" input = "side:In 1" }}
+                    {{ output = "inv_R:Out" input = "side:In 2" }}
+                    {{ output = "side:Out" input = "inv_side:In" }}
+                    {{ output = "mid:Out" input = "out_L_mix:In 1" }}
+                    {{ output = "side:Out" input = "out_L_mix:In 2" }}
+                    {{ output = "mid:Out" input = "out_R_mix:In 1" }}
+                    {{ output = "inv_side:Out" input = "out_R_mix:In 2" }}
+                    {{ output = "out_L_mix:Out" input = "limiter:Input 1" }}
+                    {{ output = "out_R_mix:Out" input = "limiter:Input 2" }}'''
+
+    label = f"Dolby Atmos DAX3 ({cfg['label']})"
+    conf = f'''# {label}
+context.modules = [
+    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "{label}"
+            media.name       = "{label}"
+            filter.graph = {{
+                nodes = [
+{chr(10).join(nl + nr)}
+{ms_nodes}
+                ]
+                links = [
+{chr(10).join(ll + lr)}
+{ms_links}
+                ]
+                inputs  = [ "{in_l}" "{in_r}" ]
+                outputs = [ "limiter:Output 1" "limiter:Output 2" ]
+            }}
+            audio.channels = 2
+            audio.position = [ FL FR ]
+            capture.props = {{
+                node.name   = "effect_input.dolby_dax3"
+                media.class = Audio/Sink
+            }}
+            playback.props = {{
+                node.name    = "effect_output.dolby_dax3"
+                node.passive = true
+            }}
+        }}
+    }}
+]
+'''
+    out_path = os.path.join(PROFILES_DIR, f"{key}.conf")
+    with open(out_path, "w") as f:
+        f.write(conf)
+    return out_path
+
+
+def _find_dolby_node_id() -> str | None:
+    try:
+        out = subprocess.check_output(["pw-dump"], text=True)
+        for obj in json.loads(out):
+            if obj.get("type") == "PipeWire:Interface:Node":
+                props = obj.get("info", {}).get("props", {})
+                if props.get("node.name") == "effect_input.dolby_dax3":
+                    return str(obj["id"])
+    except Exception:
+        pass
+    return None
+
+
+def _route_all_to_dolby() -> None:
+    subprocess.run(["pactl", "set-default-sink", "effect_input.dolby_dax3"], check=False)
+    try:
+        sinks_out = subprocess.check_output(["pactl", "list", "short", "sinks"], text=True)
+        dolby_idx = None
+        for line in sinks_out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and parts[1] == "effect_input.dolby_dax3":
+                dolby_idx = parts[0]
+                break
+        if not dolby_idx:
+            return
+        inputs_out = subprocess.check_output(["pactl", "list", "short", "sink-inputs"], text=True)
+        for line in inputs_out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3 and parts[1] != dolby_idx and parts[2] != "-":
+                subprocess.run(["pactl", "move-sink-input", parts[0], "effect_input.dolby_dax3"], check=False)
+    except Exception:
+        pass
+
+
+def _live_update_params(node_id: str, cfg: dict) -> bool:
+    p = compute_params(cfg)
+    kv = [
+        f'"pregain_L:Gain 1" {p["pregain_lin"]}',
+        f'"pregain_R:Gain 1" {p["pregain_lin"]}',
+        f'"bass_enhancer_L:Gain" {p["bass_db"]}',
+        f'"bass_enhancer_R:Gain" {p["bass_db"]}',
+        f'"dialog_L:Gain" {p["dialog_db"]}',
+        f'"dialog_R:Gain" {p["dialog_db"]}',
+        f'"side:Gain 1" {p["side_half"]}',
+        f'"side:Gain 2" {p["side_half"]}',
+    ]
+    for idx, gain in enumerate(p["bands_db"]):
+        kv.append(f'"ieq_{idx+1}_L:Gain" {gain}')
+        kv.append(f'"ieq_{idx+1}_R:Gain" {gain}')
+    pod = "{ params = [ " + " ".join(kv) + " ] }"
+    res = subprocess.run(["pw-cli", "set-param", node_id, "Props", pod], capture_output=True)
+    return res.returncode == 0
+
+
+def apply_backend(state: dict) -> None:
+    if not state["enabled"]:
+        if os.path.lexists(CONF_LINK):
+            os.remove(CONF_LINK)
+        subprocess.run(["systemctl", "--user", "stop", "filter-chain.service"], check=False)
+        return
+
+    key = state["active_profile"]
+    cfg = state["profiles"][key]
+    conf_path = write_profile_conf(key, cfg)
+    os.makedirs(os.path.dirname(CONF_LINK), exist_ok=True)
+    if os.path.lexists(CONF_LINK):
+        os.remove(CONF_LINK)
+    os.symlink(conf_path, CONF_LINK)
+
+    # Prefer live zero-dropout parameter update if filter-chain is already running
+    node_id = _find_dolby_node_id()
+    if node_id and _live_update_params(node_id, cfg):
+        _route_all_to_dolby()
+        return
+
+    subprocess.run(["systemctl", "--user", "reset-failed", "filter-chain.service"], check=False)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "filter-chain.service"], check=False)
+    subprocess.run(["systemctl", "--user", "restart", "filter-chain.service"], check=False)
+    subprocess.run(["sleep", "0.4"], check=False)
+    _route_all_to_dolby()
+
+
+class DolbyWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Dolby Atmos DAX3", default_width=860, default_height=640)
+        self.state = load_state()
+        self._loading = False
+        self._apply_timer = None
+
+        toolbar = Adw.ToolbarView()
+        self.set_content(toolbar)
+
+        header = Adw.HeaderBar()
+        toolbar.add_top_bar(header)
+
+        self.status_label = Gtk.Label(label="Active")
+        self.status_label.add_css_class("dim-label")
+        header.pack_start(self.status_label)
+
+        self.power_switch = Gtk.Switch(active=self.state["enabled"], valign=Gtk.Align.CENTER)
+        self.power_switch.connect("state-set", self.on_power_toggled)
+        header.pack_end(self.power_switch)
+
+        power_lbl = Gtk.Label(label="Dolby Atmos", margin_end=6)
+        header.pack_end(power_lbl)
+
+        scroll = Gtk.ScrolledWindow()
+        toolbar.set_content(scroll)
+
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=16, margin_bottom=20, margin_start=20, margin_end=20)
+        scroll.set_child(main_box)
+
+        # Profile Selector
+        prof_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.CENTER)
+        prof_box.add_css_class("linked")
+        self.prof_buttons = {}
+        first_btn = None
+        for key in ("dynamic", "movie", "music", "custom"):
+            btn = Gtk.ToggleButton(label=self.state["profiles"][key]["label"])
+            if first_btn is not None:
+                btn.set_group(first_btn)
+            else:
+                first_btn = btn
+            btn.connect("toggled", self.on_profile_selected, key)
+            prof_box.append(btn)
+            self.prof_buttons[key] = btn
+        main_box.append(prof_box)
+
+        # Intelligent EQ & DSP Features
+        feat_group = Adw.PreferencesGroup(title="Sound Processing")
+        main_box.append(feat_group)
+
+        self.ieq_names = ["off", "balanced", "detailed", "warm"]
+        self.ieq_row = Adw.ComboRow(title="Intelligent Equalizer", subtitle="DAX3 adaptive tonal curve from dax-default.xml")
+        self.ieq_row.set_model(Gtk.StringList.new(["Off", "Balanced", "Detailed", "Warm"]))
+        self.ieq_row.connect("notify::selected", self.on_ieq_changed)
+        feat_group.add(self.ieq_row)
+
+        self.virt_row, self.virt_scale = self._make_feature_row(
+            "Surround Virtualizer", "Mid/Side spatial width", 0, 100, 5, "%"
+        )
+        feat_group.add(self.virt_row)
+
+        self.dialog_row, self.dialog_scale = self._make_feature_row(
+            "Dialogue Enhancer", "Vocal presence around 2.5 kHz", 0, 6, 0.5, "dB"
+        )
+        feat_group.add(self.dialog_row)
+
+        self.bass_row, self.bass_scale = self._make_feature_row(
+            "Bass Enhancer", "Low-shelf boost at 160 Hz", 0, 9, 0.5, "dB"
+        )
+        feat_group.add(self.bass_row)
+
+        # 20-Band Graphic Equalizer
+        geq_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        geq_title = Gtk.Label(label="20-Band Graphic Equalizer", xalign=0, hexpand=True)
+        geq_title.add_css_class("title-4")
+        reset_btn = Gtk.Button(label="Reset EQ")
+        reset_btn.connect("clicked", self.on_reset_geq)
+        geq_header.append(geq_title)
+        geq_header.append(reset_btn)
+        main_box.append(geq_header)
+
+        geq_frame = Gtk.Frame()
+        geq_scroll = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=245)
+        geq_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_top=12, margin_bottom=10, margin_start=12, margin_end=12)
+        geq_scroll.set_child(geq_box)
+        geq_frame.set_child(geq_scroll)
+        main_box.append(geq_frame)
+
+        band_groups = [
+            ("Sub-Bass", 0, 2),
+            ("Bass", 2, 5),
+            ("Mids / Vocals", 5, 12),
+            ("Presence", 12, 16),
+            ("Treble / Air", 16, 20),
+        ]
+
+        self.geq_scales = [None] * len(BAND_FREQS)
+        self.geq_val_labels = [None] * len(BAND_FREQS)
+        for g_idx, (group_name, start, end) in enumerate(band_groups):
+            if g_idx > 0:
+                geq_box.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+            group_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            sliders_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            for idx in range(start, end):
+                freq = BAND_FREQS[idx]
+                col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, width_request=36)
+                val_lbl = Gtk.Label(label="0.0")
+                val_lbl.add_css_class("caption")
+                scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -12.0, 12.0, 0.5)
+                scale.set_inverted(True)
+                scale.set_vexpand(True)
+                scale.set_size_request(-1, 150)
+                scale.add_mark(0.0, Gtk.PositionType.RIGHT, None)
+                scale.connect("value-changed", self.on_geq_changed, idx)
+                f_lbl = Gtk.Label(label=freq_label(freq))
+                f_lbl.add_css_class("caption")
+                col.append(val_lbl)
+                col.append(scale)
+                col.append(f_lbl)
+                sliders_row.append(col)
+                self.geq_scales[idx] = scale
+                self.geq_val_labels[idx] = val_lbl
+            group_lbl = Gtk.Label(label=group_name)
+            group_lbl.add_css_class("caption-heading")
+            group_lbl.add_css_class("dim-label")
+            group_col.append(sliders_row)
+            group_col.append(group_lbl)
+            geq_box.append(group_col)
+
+        self._sync_ui_from_state()
+
+    def _make_feature_row(self, title: str, subtitle: str, lo: float, hi: float, step: float, unit: str):
+        row = Adw.SwitchRow(title=title, subtitle=subtitle)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+        scale.set_size_request(180, -1)
+        scale.set_draw_value(True)
+        scale.set_value_pos(Gtk.PositionType.RIGHT)
+        scale.set_valign(Gtk.Align.CENTER)
+        row.add_suffix(scale)
+        row.connect("notify::active", self.on_feature_changed)
+        scale.connect("value-changed", self.on_feature_changed)
+        return row, scale
+
+    def _sync_ui_from_state(self):
+        self._loading = True
+        key = self.state["active_profile"]
+        self.prof_buttons[key].set_active(True)
+        cfg = self.state["profiles"][key]
+        self.ieq_row.set_selected(self.ieq_names.index(cfg["ieq"]) if cfg["ieq"] in self.ieq_names else 0)
+        self.virt_row.set_active(cfg["virtualizer"])
+        self.virt_scale.set_value(cfg["virtualizer_width"])
+        self.dialog_row.set_active(cfg["dialog"])
+        self.dialog_scale.set_value(cfg["dialog_db"])
+        self.bass_row.set_active(cfg["bass"])
+        self.bass_scale.set_value(cfg["bass_db"])
+        for i, val in enumerate(cfg["geq"]):
+            self.geq_scales[i].set_value(val)
+            self.geq_val_labels[i].set_text(f"{val:+.1f}")
+        self.status_label.set_text("Active" if self.state["enabled"] else "Bypassed")
+        self._loading = False
+
+    def _schedule_apply(self):
+        if self._loading:
+            return
+        save_state(self.state)
+        self.status_label.set_text("Applying…")
+        if self._apply_timer is not None:
+            GLib.source_remove(self._apply_timer)
+        self._apply_timer = GLib.timeout_add(80, self._run_apply)
+
+    def _run_apply(self):
+        self._apply_timer = None
+        state_copy = json.loads(json.dumps(self.state))
+
+        def worker():
+            apply_backend(state_copy)
+            GLib.idle_add(lambda: self.status_label.set_text("Active" if state_copy["enabled"] else "Bypassed") or False)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def on_power_toggled(self, switch, state):
+        self.state["enabled"] = state
+        self._schedule_apply()
+        return False
+
+    def on_profile_selected(self, btn, key):
+        if self._loading or not btn.get_active():
+            return
+        self.state["active_profile"] = key
+        self._sync_ui_from_state()
+        self._schedule_apply()
+
+    def on_ieq_changed(self, row, _param):
+        if self._loading:
+            return
+        cfg = self.state["profiles"][self.state["active_profile"]]
+        cfg["ieq"] = self.ieq_names[row.get_selected()]
+        self._schedule_apply()
+
+    def on_feature_changed(self, *_args):
+        if self._loading:
+            return
+        cfg = self.state["profiles"][self.state["active_profile"]]
+        cfg["virtualizer"] = self.virt_row.get_active()
+        cfg["virtualizer_width"] = round(self.virt_scale.get_value(), 1)
+        cfg["dialog"] = self.dialog_row.get_active()
+        cfg["dialog_db"] = round(self.dialog_scale.get_value(), 2)
+        cfg["bass"] = self.bass_row.get_active()
+        cfg["bass_db"] = round(self.bass_scale.get_value(), 2)
+        self._schedule_apply()
+
+    def on_geq_changed(self, scale, idx):
+        val = round(scale.get_value(), 1)
+        self.geq_val_labels[idx].set_text(f"{val:+.1f}")
+        if self._loading:
+            return
+        cfg = self.state["profiles"][self.state["active_profile"]]
+        cfg["geq"][idx] = val
+        self._schedule_apply()
+
+    def on_reset_geq(self, _btn):
+        key = self.state["active_profile"]
+        self.state["profiles"][key]["geq"] = list(DEFAULT_STATE["profiles"][key]["geq"])
+        self._sync_ui_from_state()
+        self._schedule_apply()
+
+
+class DolbyApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="com.dolby.dax3.fedora")
+
+    def do_activate(self):
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        win = self.props.active_window or DolbyWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    DolbyApp().run(None)

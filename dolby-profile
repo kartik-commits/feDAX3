@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROFILES_DIR="$HOME/.config/pipewire/filter-chain/profiles"
+CONF_LINK="$HOME/.config/pipewire/filter-chain.conf.d/10-dolby-atmos-dax3.conf"
+
+usage() {
+    cat <<EOF
+Usage: dolby-profile <dynamic|movie|music|custom|off|status>
+EOF
+}
+
+if [[ $# -ne 1 ]]; then
+    usage
+    exit 1
+fi
+
+cmd="$1"
+
+case "$cmd" in
+    dynamic|movie|music|custom)
+        target="$PROFILES_DIR/${cmd}.conf"
+        if [[ ! -f "$target" ]]; then
+            echo "Profile not found: $target" >&2
+            exit 1
+        fi
+        ln -sfn "$target" "$CONF_LINK"
+        systemctl --user reset-failed filter-chain.service >/dev/null 2>&1 || true
+        systemctl --user enable --now filter-chain.service >/dev/null 2>&1 || true
+        systemctl --user restart filter-chain.service
+        sleep 0.5
+        if pactl list short sinks | grep -q "effect_input.dolby_dax3"; then
+            pactl set-default-sink effect_input.dolby_dax3
+        fi
+        echo "Dolby Atmos DAX3 profile active: $cmd"
+        ;;
+    off)
+        rm -f "$CONF_LINK"
+        systemctl --user stop filter-chain.service >/dev/null 2>&1 || true
+        echo "Dolby Atmos DAX3 disabled"
+        ;;
+    status)
+        if [[ -L "$CONF_LINK" ]]; then
+            echo "Active config: $(basename "$(readlink -f "$CONF_LINK")" .conf)"
+        else
+            echo "Active config: none (off)"
+        fi
+        systemctl --user is-active filter-chain.service || true
+        pactl get-default-sink || true
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac
