@@ -4,24 +4,39 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "[feDAX3] Checking dependencies..."
-if [[ ! -f /usr/lib64/ladspa/fast_lookahead_limiter_1913.so ]]; then
-    echo "Installing ladspa-swh-plugins..."
-    sudo dnf install -y ladspa-swh-plugins
+PKGS=()
+[[ -f /usr/lib64/ladspa/fast_lookahead_limiter_1913.so ]] || PKGS+=(ladspa-swh-plugins)
+python3 - <<'PY' >/dev/null 2>&1 || PKGS+=(python3-gobject gtk4 libadwaita)
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Gtk, Adw
+PY
+
+if [[ ${#PKGS[@]} -gt 0 ]]; then
+    echo "Installing missing packages: ${PKGS[*]}"
+    sudo dnf install -y "${PKGS[@]}"
 fi
 
-mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" \
-    "$HOME/.config/pipewire/filter-chain/profiles" \
-    "$HOME/.config/pipewire/filter-chain.conf.d"
+mkdir -p "$HOME/.local/bin" \
+         "$HOME/.local/share/fedax3" \
+         "$HOME/.local/share/applications" \
+         "$HOME/.local/share/icons/hicolor/scalable/apps" \
+         "$HOME/.config/pipewire/filter-chain/profiles" \
+         "$HOME/.config/pipewire/filter-chain.conf.d"
 
+rm -rf "$HOME/.local/share/fedax3/fedax3"
+cp -r "$SCRIPT_DIR/fedax3" "$HOME/.local/share/fedax3/fedax3"
 install -m 755 "$SCRIPT_DIR/dolby-atmos-gui" "$HOME/.local/bin/dolby-atmos-gui"
 install -m 755 "$SCRIPT_DIR/dolby-profile" "$HOME/.local/bin/dolby-profile"
+install -m 644 "$SCRIPT_DIR/assets/fedax3.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/fedax3.svg"
 
 cat > "$HOME/.local/share/applications/dolby-atmos-dax3.desktop" <<EOF
 [Desktop Entry]
 Name=Dolby Atmos DAX3
 Comment=Dolby Atmos DAX3 Equalizer & Spatializer for PipeWire
 Exec=$HOME/.local/bin/dolby-atmos-gui
-Icon=audio-card
+Icon=fedax3
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Mixer;Settings;
@@ -29,17 +44,9 @@ Keywords=Dolby;Atmos;DAX3;Equalizer;PipeWire;Audio;
 EOF
 
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 
 echo "[feDAX3] Initializing PipeWire filter-chain..."
-python3 - <<'PY'
-import importlib.machinery, importlib.util
-loader = importlib.machinery.SourceFileLoader("gui", f"{__import__('os').path.expanduser('~')}/.local/bin/dolby-atmos-gui")
-spec = importlib.util.spec_from_loader("gui", loader)
-mod = importlib.util.module_from_spec(spec)
-loader.exec_module(mod)
-state = mod.load_state()
-mod.save_state(state)
-mod.apply_backend(state)
-PY
+"$HOME/.local/bin/dolby-atmos-gui" --apply dynamic
 
 echo "[feDAX3] Done! Launch 'Dolby Atmos DAX3' from your app menu or run 'dolby-atmos-gui'."

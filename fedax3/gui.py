@@ -1,0 +1,299 @@
+"""GTK4 / Libadwaita GUI and CLI entrypoint for Dolby Atmos DAX3."""
+
+import json
+import subprocess
+import threading
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+from .backend import apply_backend
+from .presets import BAND_FREQS, BAND_GROUPS, DEFAULT_STATE, freq_label, load_state, save_state
+
+
+class DolbyWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Dolby Atmos DAX3", default_width=860, default_height=680)
+        self.state = load_state()
+        self._loading = False
+        self._apply_timer = None
+
+        toolbar = Adw.ToolbarView()
+        self.set_content(toolbar)
+
+        header = Adw.HeaderBar()
+        toolbar.add_top_bar(header)
+
+        self.status_label = Gtk.Label(label="Active")
+        self.status_label.add_css_class("dim-label")
+        header.pack_start(self.status_label)
+
+        self.power_switch = Gtk.Switch(active=self.state["enabled"], valign=Gtk.Align.CENTER)
+        self.power_switch.connect("state-set", self.on_power_toggled)
+        header.pack_end(self.power_switch)
+
+        power_lbl = Gtk.Label(label="Dolby Atmos", margin_end=6)
+        header.pack_end(power_lbl)
+
+        scroll = Gtk.ScrolledWindow()
+        toolbar.set_content(scroll)
+
+        main_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=16,
+            margin_top=16,
+            margin_bottom=20,
+            margin_start=20,
+            margin_end=20,
+        )
+        scroll.set_child(main_box)
+
+        # Profile Selector
+        prof_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.CENTER)
+        prof_box.add_css_class("linked")
+        self.prof_buttons = {}
+        first_btn = None
+        for key in ("dynamic", "movie", "music", "custom"):
+            btn = Gtk.ToggleButton(label=self.state["profiles"][key]["label"])
+            if first_btn is not None:
+                btn.set_group(first_btn)
+            else:
+                first_btn = btn
+            btn.connect("toggled", self.on_profile_selected, key)
+            prof_box.append(btn)
+            self.prof_buttons[key] = btn
+        main_box.append(prof_box)
+
+        # Intelligent EQ & DSP Features
+        feat_group = Adw.PreferencesGroup(title="Sound Processing")
+        main_box.append(feat_group)
+
+        self.ieq_names = ["off", "balanced", "detailed", "warm"]
+        self.ieq_row = Adw.ComboRow(title="Intelligent Equalizer", subtitle="DAX3 adaptive tonal curve from dax-default.xml")
+        self.ieq_row.set_model(Gtk.StringList.new(["Off", "Balanced", "Detailed", "Warm"]))
+        self.ieq_row.connect("notify::selected", self.on_ieq_changed)
+        feat_group.add(self.ieq_row)
+
+        self.virt_row, self.virt_scale = self._make_feature_row(
+            "Surround Virtualizer", "Mid/Side spatial width", 0, 100, 5
+        )
+        feat_group.add(self.virt_row)
+
+        self.dialog_row, self.dialog_scale = self._make_feature_row(
+            "Dialogue Enhancer", "Vocal presence around 2.5 kHz", 0, 6, 0.5
+        )
+        feat_group.add(self.dialog_row)
+
+        self.bass_row, self.bass_scale = self._make_feature_row(
+            "Bass Enhancer", "Low-shelf boost at 160 Hz", 0, 9, 0.5
+        )
+        feat_group.add(self.bass_row)
+
+        self.leveler_row, self.leveler_scale = self._make_feature_row(
+            "Volume Leveler", "Adaptive loudness leveling (SC4)", 0, 100, 5
+        )
+        feat_group.add(self.leveler_row)
+
+        # 20-Band Graphic Equalizer
+        geq_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        geq_title = Gtk.Label(label="20-Band Graphic Equalizer", xalign=0, hexpand=True)
+        geq_title.add_css_class("title-4")
+        reset_btn = Gtk.Button(label="Reset EQ")
+        reset_btn.connect("clicked", self.on_reset_geq)
+        geq_header.append(geq_title)
+        geq_header.append(reset_btn)
+        main_box.append(geq_header)
+
+        geq_frame = Gtk.Frame()
+        geq_scroll = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=245)
+        geq_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            margin_top=12,
+            margin_bottom=10,
+            margin_start=12,
+            margin_end=12,
+        )
+        geq_scroll.set_child(geq_box)
+        geq_frame.set_child(geq_scroll)
+        main_box.append(geq_frame)
+
+        self.geq_scales = [None] * len(BAND_FREQS)
+        self.geq_val_labels = [None] * len(BAND_FREQS)
+        for g_idx, (group_name, start, end) in enumerate(BAND_GROUPS):
+            if g_idx > 0:
+                geq_box.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+            group_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            sliders_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            for idx in range(start, end):
+                freq = BAND_FREQS[idx]
+                col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, width_request=36)
+                val_lbl = Gtk.Label(label="0.0")
+                val_lbl.add_css_class("caption")
+                scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -12.0, 12.0, 0.5)
+                scale.set_inverted(True)
+                scale.set_vexpand(True)
+                scale.set_size_request(-1, 150)
+                scale.add_mark(0.0, Gtk.PositionType.RIGHT, None)
+                scale.connect("value-changed", self.on_geq_changed, idx)
+                f_lbl = Gtk.Label(label=freq_label(freq))
+                f_lbl.add_css_class("caption")
+                col.append(val_lbl)
+                col.append(scale)
+                col.append(f_lbl)
+                sliders_row.append(col)
+                self.geq_scales[idx] = scale
+                self.geq_val_labels[idx] = val_lbl
+            group_lbl = Gtk.Label(label=group_name)
+            group_lbl.add_css_class("caption-heading")
+            group_lbl.add_css_class("dim-label")
+            group_col.append(sliders_row)
+            group_col.append(group_lbl)
+            geq_box.append(group_col)
+
+        self._sync_ui_from_state()
+
+    def _make_feature_row(self, title: str, subtitle: str, lo: float, hi: float, step: float):
+        row = Adw.SwitchRow(title=title, subtitle=subtitle)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+        scale.set_size_request(180, -1)
+        scale.set_draw_value(True)
+        scale.set_value_pos(Gtk.PositionType.RIGHT)
+        scale.set_valign(Gtk.Align.CENTER)
+        row.add_suffix(scale)
+        row.connect("notify::active", self.on_feature_changed)
+        scale.connect("value-changed", self.on_feature_changed)
+        return row, scale
+
+    def _sync_ui_from_state(self):
+        self._loading = True
+        key = self.state["active_profile"]
+        self.prof_buttons[key].set_active(True)
+        cfg = self.state["profiles"][key]
+        self.ieq_row.set_selected(self.ieq_names.index(cfg["ieq"]) if cfg["ieq"] in self.ieq_names else 0)
+        self.virt_row.set_active(cfg["virtualizer"])
+        self.virt_scale.set_value(cfg["virtualizer_width"])
+        self.dialog_row.set_active(cfg["dialog"])
+        self.dialog_scale.set_value(cfg["dialog_db"])
+        self.bass_row.set_active(cfg["bass"])
+        self.bass_scale.set_value(cfg["bass_db"])
+        self.leveler_row.set_active(cfg.get("leveler", False))
+        self.leveler_scale.set_value(cfg.get("leveler_amount", 50.0))
+        for i, val in enumerate(cfg["geq"]):
+            self.geq_scales[i].set_value(val)
+            self.geq_val_labels[i].set_text(f"{val:+.1f}")
+        self.status_label.set_text("Active" if self.state["enabled"] else "Bypassed")
+        self._loading = False
+
+    def _schedule_apply(self):
+        if self._loading:
+            return
+        save_state(self.state)
+        self.status_label.set_text("Applying…")
+        if self._apply_timer is not None:
+            GLib.source_remove(self._apply_timer)
+        self._apply_timer = GLib.timeout_add(80, self._run_apply)
+
+    def _run_apply(self):
+        self._apply_timer = None
+        state_copy = json.loads(json.dumps(self.state))
+
+        def worker():
+            apply_backend(state_copy)
+            GLib.idle_add(lambda: self.status_label.set_text("Active" if state_copy["enabled"] else "Bypassed") or False)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def on_power_toggled(self, switch, state):
+        self.state["enabled"] = state
+        self._schedule_apply()
+        return False
+
+    def on_profile_selected(self, btn, key):
+        if self._loading or not btn.get_active():
+            return
+        self.state["active_profile"] = key
+        self._sync_ui_from_state()
+        self._schedule_apply()
+
+    def on_ieq_changed(self, row, _param):
+        if self._loading:
+            return
+        cfg = self.state["profiles"][self.state["active_profile"]]
+        cfg["ieq"] = self.ieq_names[row.get_selected()]
+        self._schedule_apply()
+
+    def on_feature_changed(self, *_args):
+        if self._loading:
+            return
+        cfg = self.state["profiles"][self.state["active_profile"]]
+        cfg["virtualizer"] = self.virt_row.get_active()
+        cfg["virtualizer_width"] = round(self.virt_scale.get_value(), 1)
+        cfg["dialog"] = self.dialog_row.get_active()
+        cfg["dialog_db"] = round(self.dialog_scale.get_value(), 2)
+        cfg["bass"] = self.bass_row.get_active()
+        cfg["bass_db"] = round(self.bass_scale.get_value(), 2)
+        cfg["leveler"] = self.leveler_row.get_active()
+        cfg["leveler_amount"] = round(self.leveler_scale.get_value(), 1)
+        self._schedule_apply()
+
+    def on_geq_changed(self, scale, idx):
+        val = round(scale.get_value(), 1)
+        self.geq_val_labels[idx].set_text(f"{val:+.1f}")
+        if self._loading:
+            return
+        cfg = self.state["profiles"][self.state["active_profile"]]
+        cfg["geq"][idx] = val
+        self._schedule_apply()
+
+    def on_reset_geq(self, _btn):
+        key = self.state["active_profile"]
+        self.state["profiles"][key]["geq"] = list(DEFAULT_STATE["profiles"][key]["geq"])
+        self._sync_ui_from_state()
+        self._schedule_apply()
+
+
+class DolbyApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="com.dolby.dax3.fedora")
+
+    def do_activate(self):
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        win = self.props.active_window or DolbyWindow(self)
+        win.present()
+
+
+def run_cli(args: list[str]) -> int:
+    cmd = args[0]
+    state = load_state()
+    if cmd == "--apply" and len(args) == 2 and args[1] in state["profiles"]:
+        state["enabled"] = True
+        state["active_profile"] = args[1]
+        save_state(state)
+        apply_backend(state)
+        print(f"Dolby Atmos DAX3 profile active: {args[1]}")
+        return 0
+    if cmd == "--off":
+        state["enabled"] = False
+        save_state(state)
+        apply_backend(state)
+        print("Dolby Atmos DAX3 disabled")
+        return 0
+    if cmd == "--status":
+        print(f"Active profile: {state['active_profile']} ({'enabled' if state['enabled'] else 'disabled'})")
+        svc = subprocess.run(["systemctl", "--user", "is-active", "filter-chain.service"], capture_output=True, text=True)
+        print(f"filter-chain.service: {svc.stdout.strip() or 'inactive'}")
+        sink = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True)
+        print(f"Default sink: {sink.stdout.strip()}")
+        return 0
+    return 1
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) > 1 and argv[1] in ("--apply", "--off", "--status"):
+        return run_cli(argv[1:])
+    DolbyApp().run(None)
+    return 0
