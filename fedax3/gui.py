@@ -7,10 +7,19 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
 from .backend import apply_backend
-from .presets import BAND_FREQS, BAND_GROUPS, DEFAULT_STATE, freq_label, load_state, save_state
+from .presets import (
+    BAND_FREQS,
+    BAND_GROUPS,
+    DEFAULT_STATE,
+    export_presets_json,
+    freq_label,
+    import_presets,
+    load_state,
+    save_state,
+)
 
 
 class DolbyWindow(Adw.ApplicationWindow):
@@ -29,6 +38,14 @@ class DolbyWindow(Adw.ApplicationWindow):
         self.status_label = Gtk.Label(label="Active")
         self.status_label.add_css_class("dim-label")
         header.pack_start(self.status_label)
+
+        import_btn = Gtk.Button(label="Import", tooltip_text="Import JSON presets or Android dax-default.xml")
+        import_btn.connect("clicked", self.on_import_clicked)
+        header.pack_start(import_btn)
+
+        export_btn = Gtk.Button(label="Export", tooltip_text="Export presets to JSON")
+        export_btn.connect("clicked", self.on_export_clicked)
+        header.pack_start(export_btn)
 
         self.power_switch = Gtk.Switch(active=self.state["enabled"], valign=Gtk.Align.CENTER)
         self.power_switch.connect("state-set", self.on_power_toggled)
@@ -254,6 +271,42 @@ class DolbyWindow(Adw.ApplicationWindow):
         self.state["profiles"][key]["geq"] = list(DEFAULT_STATE["profiles"][key]["geq"])
         self._sync_ui_from_state()
         self._schedule_apply()
+
+    def on_import_clicked(self, _btn):
+        dialog = Gtk.FileDialog(title="Import Presets (JSON or dax-default.xml)")
+        flt = Gtk.FileFilter()
+        flt.set_name("Presets (*.json, *.xml)")
+        flt.add_pattern("*.json")
+        flt.add_pattern("*.xml")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(flt)
+        dialog.set_filters(filters)
+        dialog.open(self, None, self._on_import_done)
+
+    def _on_import_done(self, dialog, result):
+        try:
+            gfile = dialog.open_finish(result)
+            msg = import_presets(gfile.get_path(), self.state)
+            save_state(self.state)
+            self._sync_ui_from_state()
+            self._schedule_apply()
+            self.status_label.set_text(msg)
+        except Exception as err:
+            if "Dismissed" not in str(err):
+                self.status_label.set_text(f"Import failed: {err}")
+
+    def on_export_clicked(self, _btn):
+        dialog = Gtk.FileDialog(title="Export Presets to JSON", initial_name="fedax3-presets.json")
+        dialog.save(self, None, self._on_export_done)
+
+    def _on_export_done(self, dialog, result):
+        try:
+            gfile = dialog.save_finish(result)
+            export_presets_json(gfile.get_path(), self.state)
+            self.status_label.set_text("Exported presets")
+        except Exception as err:
+            if "Dismissed" not in str(err):
+                self.status_label.set_text(f"Export failed: {err}")
 
 
 class DolbyApp(Adw.Application):
