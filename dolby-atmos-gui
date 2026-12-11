@@ -622,5 +622,35 @@ class DolbyApp(Adw.Application):
         win.present()
 
 
+def run_cli(args: list[str]) -> int:
+    cmd = args[0]
+    state = load_state()
+    if cmd == "--apply" and len(args) == 2 and args[1] in state["profiles"]:
+        state["enabled"] = True
+        state["active_profile"] = args[1]
+        save_state(state)
+        apply_backend(state)
+        print(f"Dolby Atmos DAX3 profile active: {args[1]}")
+        return 0
+    if cmd == "--off":
+        state["enabled"] = False
+        save_state(state)
+        apply_backend(state)
+        print("Dolby Atmos DAX3 disabled")
+        return 0
+    if cmd == "--status":
+        print(f"Active profile: {state['active_profile']} ({'enabled' if state['enabled'] else 'disabled'})")
+        svc = subprocess.run(["systemctl", "--user", "is-active", "filter-chain.service"], capture_output=True, text=True)
+        print(f"filter-chain.service: {svc.stdout.strip() or 'inactive'}")
+        sink = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True)
+        print(f"Default sink: {sink.stdout.strip()}")
+        return 0
+    return 1
+
+
 if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) > 1 and sys.argv[1] in ("--apply", "--off", "--status"):
+        raise SystemExit(run_cli(sys.argv[1:]))
     DolbyApp().run(None)
