@@ -9,7 +9,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from .backend import apply_backend
+from .backend import _route_all_to_dolby, apply_backend, list_hw_sinks, route_dolby_output
 from .presets import (
     BAND_FREQS,
     BAND_GROUPS,
@@ -86,6 +86,11 @@ class DolbyWindow(Adw.ApplicationWindow):
         # Intelligent EQ & DSP Features
         feat_group = Adw.PreferencesGroup(title="Sound Processing")
         main_box.append(feat_group)
+
+        self.output_names = ["auto"]
+        self.output_row = Adw.ComboRow(title="Output Device", subtitle="Hardware sink for Dolby Atmos output")
+        self.output_row.connect("notify::selected", self.on_output_changed)
+        feat_group.add(self.output_row)
 
         self.ieq_names = ["off", "balanced", "detailed", "warm"]
         self.ieq_row = Adw.ComboRow(title="Intelligent Equalizer", subtitle="DAX3 adaptive tonal curve from dax-default.xml")
@@ -186,6 +191,7 @@ class DolbyWindow(Adw.ApplicationWindow):
 
     def _sync_ui_from_state(self):
         self._loading = True
+        self._refresh_output_devices()
         key = self.state["active_profile"]
         self.prof_buttons[key].set_active(True)
         cfg = self.state["profiles"][key]
@@ -229,6 +235,28 @@ class DolbyWindow(Adw.ApplicationWindow):
         self._schedule_apply()
         return False
 
+    def _refresh_output_devices(self):
+        hw = list_hw_sinks()
+        self.output_names = ["auto"] + [name for name, _ in hw]
+        labels = ["Auto (USB / Bluetooth / Default)"] + [desc for _, desc in hw]
+        self.output_row.set_model(Gtk.StringList.new(labels))
+        cur = self.state.get("output_sink", "auto")
+        idx = self.output_names.index(cur) if cur in self.output_names else 0
+        self.output_row.set_selected(idx)
+
+    def on_output_changed(self, row, _param):
+        if self._loading:
+            return
+        idx = row.get_selected()
+        if 0 <= idx < len(self.output_names):
+            target = self.output_names[idx]
+            self.state["output_sink"] = target
+            if target != "auto":
+                self.state["last_hw_sink"] = target
+            save_state(self.state)
+            if self.state["enabled"]:
+                route_dolby_output(target)
+
     def on_profile_selected(self, btn, key):
         if self._loading or not btn.get_active():
             return
@@ -267,6 +295,7 @@ class DolbyWindow(Adw.ApplicationWindow):
         self._schedule_apply()
 
     def on_reset_geq(self, _btn):
+        self._refresh_output_devices()
         key = self.state["active_profile"]
         self.state["profiles"][key]["geq"] = list(DEFAULT_STATE["profiles"][key]["geq"])
         self._sync_ui_from_state()
@@ -335,6 +364,10 @@ def run_cli(args: list[str]) -> int:
         apply_backend(state)
         print("Dolby Atmos DAX3 disabled")
         return 0
+    if cmd == "--route":
+        if state.get("enabled", True):
+            _route_all_to_dolby(state)
+        return 0
     if cmd == "--status":
         print(f"Active profile: {state['active_profile']} ({'enabled' if state['enabled'] else 'disabled'})")
         svc = subprocess.run(["systemctl", "--user", "is-active", "filter-chain.service"], capture_output=True, text=True)
@@ -346,7 +379,7 @@ def run_cli(args: list[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 1 and argv[1] in ("--apply", "--off", "--status"):
+    if len(argv) > 1 and argv[1] in ("--apply", "--off", "--status", "--route"):
         return run_cli(argv[1:])
     DolbyApp().run(None)
     return 0

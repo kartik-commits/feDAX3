@@ -345,8 +345,46 @@ def _restore_hw_sink(state: dict) -> None:
         pass
 
 
+def list_hw_sinks() -> list[tuple[str, str]]:
+    """Return [(sink_name, description), ...] for all non-Dolby hardware sinks."""
+    try:
+        out = subprocess.check_output(["pactl", "-f", "json", "list", "sinks"], text=True)
+        return [
+            (s["name"], s.get("description") or s["name"])
+            for s in json.loads(out)
+            if s.get("name") and s.get("name") != "effect_input.dolby_dax3"
+        ]
+    except Exception:
+        return [(name, name) for _, name, _ in _list_sinks() if name != "effect_input.dolby_dax3"]
+
+
+def route_dolby_output(target_sink: str = "auto") -> None:
+    """Route effect_output.dolby_dax3 playback stream to target_sink (or auto-pick USB/BT/first)."""
+    sinks = _list_sinks()
+    non_dolby = [name for _, name, _ in sinks if name != "effect_input.dolby_dax3"]
+    if not non_dolby:
+        return
+    if target_sink and target_sink != "auto" and target_sink in non_dolby:
+        target = target_sink
+    else:
+        target = next(
+            (n for n in non_dolby if "usb" in n.lower() or "bluez" in n.lower()),
+            non_dolby[0],
+        )
+    try:
+        out = subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"], text=True)
+        for si in json.loads(out):
+            props = si.get("properties", {})
+            if props.get("node.name") == "effect_output.dolby_dax3":
+                subprocess.run(["pactl", "move-sink-input", str(si["index"]), target], check=False)
+                break
+    except Exception:
+        pass
+
+
 def _route_all_to_dolby(state: dict) -> None:
     _remember_hw_sink(state)
+    route_dolby_output(state.get("output_sink", "auto"))
     subprocess.run(["pactl", "set-default-sink", "effect_input.dolby_dax3"], check=False)
     try:
         sinks = _list_sinks()
