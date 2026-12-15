@@ -119,12 +119,15 @@ class DolbyWindow(Adw.ApplicationWindow):
         feat_group.add(self.leveler_row)
 
         # 20-Band Graphic Equalizer
-        geq_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        geq_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         geq_title = Gtk.Label(label="20-Band Graphic Equalizer", xalign=0, hexpand=True)
         geq_title.add_css_class("title-4")
-        reset_btn = Gtk.Button(label="Reset EQ")
+        reset_prof_btn = Gtk.Button(label="Reset Profile", tooltip_text="Restore all settings in this profile to defaults")
+        reset_prof_btn.connect("clicked", self.on_reset_profile)
+        reset_btn = Gtk.Button(label="Reset EQ", tooltip_text="Reset 20-band EQ sliders only")
         reset_btn.connect("clicked", self.on_reset_geq)
         geq_header.append(geq_title)
+        geq_header.append(reset_prof_btn)
         geq_header.append(reset_btn)
         main_box.append(geq_header)
 
@@ -295,9 +298,14 @@ class DolbyWindow(Adw.ApplicationWindow):
         self._schedule_apply()
 
     def on_reset_geq(self, _btn):
-        self._refresh_output_devices()
         key = self.state["active_profile"]
         self.state["profiles"][key]["geq"] = list(DEFAULT_STATE["profiles"][key]["geq"])
+        self._sync_ui_from_state()
+        self._schedule_apply()
+
+    def on_reset_profile(self, _btn):
+        key = self.state["active_profile"]
+        self.state["profiles"][key] = json.loads(json.dumps(DEFAULT_STATE["profiles"][key]))
         self._sync_ui_from_state()
         self._schedule_apply()
 
