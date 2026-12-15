@@ -1,5 +1,5 @@
 Name:           feDAX3
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Dolby Atmos DAX3 DSP pipeline and GTK4 GUI for PipeWire
 
@@ -69,5 +69,8 @@ EOF
 %{_datadir}/applications/dolby-atmos-dax3.desktop
 
 %changelog
+* Tue Dec 15 2026 Kartik Lashkare <lashkare@duck.com> - 1.1.0-1
+- Add USB DAC hotplug/reboot router, Output Device selector, JSON/XML import/export, and Reset Profile
+
 * Fri Dec 11 2026 Kartik Lashkare <lashkare@duck.com> - 1.0.0-1
 - Initial v1.0.0 Fedora RPM package
