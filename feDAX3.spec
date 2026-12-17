@@ -1,5 +1,5 @@
 Name:           feDAX3
-Version:        1.1.0
+Version:        1.2.0
 Release:        1%{?dist}
 Summary:        Dolby Atmos DAX3 DSP pipeline and GTK4 GUI for PipeWire
 
@@ -52,6 +52,7 @@ Name=Dolby Atmos DAX3
 Comment=Dolby Atmos DAX3 Equalizer & Spatializer for PipeWire
 Exec=/usr/bin/dolby-atmos-gui
 Icon=fedax3
+StartupWMClass=com.dolby.dax3.fedora
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Mixer;Settings;
@@ -76,6 +77,9 @@ EOF
 %{_datadir}/applications/dolby-atmos-dax3.desktop
 
 %changelog
+* Thu Dec 17 2026 Kartik Lashkare <lashkare@duck.com> - 1.2.0-1
+- Persistent debounced --watch router, live GUI sink refresh, toggle/next CLI, per-device auto-profile, and Wayland StartupWMClass icon fix
+
 * Tue Dec 15 2026 Kartik Lashkare <lashkare@duck.com> - 1.1.0-1
 - Add USB DAC hotplug/reboot router, Output Device selector, JSON/XML import/export, and Reset Profile
 

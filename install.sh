@@ -57,6 +57,7 @@ Name=Dolby Atmos DAX3
 Comment=Dolby Atmos DAX3 Equalizer & Spatializer for PipeWire
 Exec=$HOME/.local/bin/dolby-atmos-gui
 Icon=fedax3
+StartupWMClass=com.dolby.dax3.fedora
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Mixer;Settings;

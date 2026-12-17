@@ -15,6 +15,7 @@ Built by reverse-engineering the DAX3 (`3.2.1`) tuning profiles (`dax-default.xm
   - **Volume Leveler**: Adaptive RMS loudness leveling (`sc4_1882`)
 - **Lookahead Limiter**: Uses `fastLookaheadLimiter` (`fast_lookahead_limiter_1913`) at `-0.5 dBFS` to keep output loud and prevent sub-bass clipping
 - **Zero-Dropout Live Updates**: Both the GUI and `dolby-profile` CLI update the running PipeWire filter-chain node in-place via `pw-cli set-param`
+- **Output Device & Hotplug Refresh**: Pick your target hardware sink (or `Auto`) in the GUI with live hotplug refresh, plus `Auto-Switch Profile per Device` to remember your preferred profile per speaker/DAC
 - **Clean Bypass Routing**: Saves your active hardware sink before enabling Dolby and restores it + active streams when turned off
 
 ## Project Layout
