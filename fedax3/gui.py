@@ -9,7 +9,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from .backend import _route_all_to_dolby, apply_backend, list_hw_sinks, route_dolby_output, watch_router
+from .backend import (
+    _route_all_to_dolby,
+    apply_backend,
+    list_hw_sinks,
+    route_dolby_output,
+    sync_device_profile,
+    watch_router,
+)
 from .presets import (
     BAND_FREQS,
     BAND_GROUPS,
@@ -94,6 +101,13 @@ class DolbyWindow(Adw.ApplicationWindow):
         self.output_row = Adw.ComboRow(title="Output Device", subtitle="Hardware sink for Dolby Atmos output")
         self.output_row.connect("notify::selected", self.on_output_changed)
         feat_group.add(self.output_row)
+
+        self.auto_prof_row = Adw.SwitchRow(
+            title="Auto-Switch Profile per Device",
+            subtitle="Remember last profile for each speaker or DAC",
+        )
+        self.auto_prof_row.connect("notify::active", self.on_auto_prof_toggled)
+        feat_group.add(self.auto_prof_row)
 
         self.ieq_names = ["off", "balanced", "detailed", "warm"]
         self.ieq_row = Adw.ComboRow(title="Intelligent Equalizer", subtitle="DAX3 adaptive tonal curve from dax-default.xml")
@@ -240,6 +254,7 @@ class DolbyWindow(Adw.ApplicationWindow):
     def _sync_ui_from_state(self):
         self._loading = True
         self._refresh_output_devices()
+        self.auto_prof_row.set_active(self.state.get("auto_profile_per_device", False))
         key = self.state["active_profile"]
         self.prof_buttons[key].set_active(True)
         cfg = self.state["profiles"][key]
@@ -303,12 +318,23 @@ class DolbyWindow(Adw.ApplicationWindow):
                 self.state["last_hw_sink"] = target
             save_state(self.state)
             if self.state["enabled"]:
-                route_dolby_output(target)
+                resolved = route_dolby_output(target)
+                if sync_device_profile(self.state, target_sink=resolved, on_switch=True):
+                    self._sync_ui_from_state()
+
+    def on_auto_prof_toggled(self, row, _param):
+        if self._loading:
+            return
+        self.state["auto_profile_per_device"] = row.get_active()
+        if self.state["auto_profile_per_device"]:
+            sync_device_profile(self.state, on_switch=False)
+        save_state(self.state)
 
     def on_profile_selected(self, btn, key):
         if self._loading or not btn.get_active():
             return
         self.state["active_profile"] = key
+        sync_device_profile(self.state, on_switch=False)
         self._sync_ui_from_state()
         self._schedule_apply()
 
@@ -419,6 +445,7 @@ def run_cli(args: list[str]) -> int:
     if cmd == "--apply" and len(args) == 2 and args[1] in state["profiles"]:
         state["enabled"] = True
         state["active_profile"] = args[1]
+        sync_device_profile(state, on_switch=False)
         save_state(state)
         apply_backend(state)
         print(f"Dolby Atmos DAX3 profile active: {args[1]}")
@@ -438,6 +465,7 @@ def run_cli(args: list[str]) -> int:
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else order[0]
         state["enabled"] = True
         state["active_profile"] = nxt
+        sync_device_profile(state, on_switch=False)
         save_state(state)
         apply_backend(state)
         label = state["profiles"][nxt]["label"]

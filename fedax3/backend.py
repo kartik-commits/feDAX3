@@ -360,19 +360,24 @@ def list_hw_sinks() -> list[tuple[str, str]]:
         return [(name, name) for _, name, _ in _list_sinks() if name != "effect_input.dolby_dax3"]
 
 
-def route_dolby_output(target_sink: str = "auto") -> None:
-    """Route effect_output.dolby_dax3 playback stream to target_sink (or auto-pick USB/BT/first)."""
+def resolve_output_sink(target_sink: str = "auto") -> str | None:
     sinks = _list_sinks()
     non_dolby = [name for _, name, _ in sinks if name != "effect_input.dolby_dax3"]
     if not non_dolby:
-        return
+        return None
     if target_sink and target_sink != "auto" and target_sink in non_dolby:
-        target = target_sink
-    else:
-        target = next(
-            (n for n in non_dolby if "usb" in n.lower() or "bluez" in n.lower()),
-            non_dolby[0],
-        )
+        return target_sink
+    return next(
+        (n for n in non_dolby if "usb" in n.lower() or "bluez" in n.lower()),
+        non_dolby[0],
+    )
+
+
+def route_dolby_output(target_sink: str = "auto") -> str | None:
+    """Route effect_output.dolby_dax3 playback stream to target_sink (or auto-pick USB/BT/first)."""
+    target = resolve_output_sink(target_sink)
+    if not target:
+        return None
     try:
         out = subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"], text=True)
         for si in json.loads(out):
@@ -382,11 +387,37 @@ def route_dolby_output(target_sink: str = "auto") -> None:
                 break
     except Exception:
         pass
+    return target
+
+
+def sync_device_profile(state: dict, target_sink: str | None = None, on_switch: bool = False) -> bool:
+    """Remember or restore active_profile per hardware output sink when enabled."""
+    if not state.get("auto_profile_per_device", False):
+        return False
+    dev = target_sink or resolve_output_sink(state.get("output_sink", "auto"))
+    if not dev:
+        return False
+    dev_map = state.setdefault("device_profiles", {})
+    if on_switch:
+        saved = dev_map.get(dev)
+        if saved and saved in state["profiles"] and saved != state["active_profile"]:
+            state["active_profile"] = saved
+            save_state(state)
+            node_id = _find_dolby_node_id()
+            if node_id:
+                _live_update_params(node_id, state["profiles"][saved])
+            return True
+        return False
+    if dev_map.get(dev) != state["active_profile"]:
+        dev_map[dev] = state["active_profile"]
+        save_state(state)
+    return False
 
 
 def _route_all_to_dolby(state: dict) -> None:
     _remember_hw_sink(state)
-    route_dolby_output(state.get("output_sink", "auto"))
+    target = route_dolby_output(state.get("output_sink", "auto"))
+    sync_device_profile(state, target_sink=target, on_switch=True)
     try:
         cur = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
         if cur != "effect_input.dolby_dax3":
