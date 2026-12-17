@@ -414,10 +414,11 @@ def sync_device_profile(state: dict, target_sink: str | None = None, on_switch: 
     return False
 
 
-def _route_all_to_dolby(state: dict) -> None:
+def _route_all_to_dolby(state: dict, check_device_profile: bool = False) -> None:
     _remember_hw_sink(state)
     target = route_dolby_output(state.get("output_sink", "auto"))
-    sync_device_profile(state, target_sink=target, on_switch=True)
+    if check_device_profile:
+        sync_device_profile(state, target_sink=target, on_switch=True)
     try:
         cur = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
         if cur != "effect_input.dolby_dax3":
@@ -488,10 +489,13 @@ def apply_backend(state: dict) -> None:
 
     _remember_hw_sink(state)
     subprocess.run(["systemctl", "--user", "reset-failed", "filter-chain.service"], check=False)
-    subprocess.run(["systemctl", "--user", "enable", "--now", "filter-chain.service"], check=False)
+    subprocess.run(["systemctl", "--user", "enable", "filter-chain.service"], check=False)
     subprocess.run(["systemctl", "--user", "enable", "--now", "fedax3-router.service"], check=False)
     subprocess.run(["systemctl", "--user", "restart", "filter-chain.service"], check=False)
-    subprocess.run(["sleep", "0.4"], check=False)
+    for _ in range(30):
+        if _find_dolby_node_id():
+            break
+        time.sleep(0.1)
     _route_all_to_dolby(state)
 
 
@@ -513,7 +517,7 @@ def watch_router() -> int:
             return
         st = load_state()
         if st.get("enabled", True):
-            _route_all_to_dolby(st)
+            _route_all_to_dolby(st, check_device_profile=True)
 
     def _schedule() -> None:
         nonlocal timer

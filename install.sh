@@ -49,7 +49,8 @@ WantedBy=default.target
 EOF
 
 systemctl --user daemon-reload
-systemctl --user enable --now fedax3-router.service
+systemctl --user enable fedax3-router.service
+systemctl --user restart fedax3-router.service
 
 cat > "$HOME/.local/share/applications/dolby-atmos-dax3.desktop" <<EOF
 [Desktop Entry]
