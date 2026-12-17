@@ -458,6 +458,7 @@ def apply_backend(state: dict) -> None:
     _remember_hw_sink(state)
     subprocess.run(["systemctl", "--user", "reset-failed", "filter-chain.service"], check=False)
     subprocess.run(["systemctl", "--user", "enable", "--now", "filter-chain.service"], check=False)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "fedax3-router.service"], check=False)
     subprocess.run(["systemctl", "--user", "restart", "filter-chain.service"], check=False)
     subprocess.run(["sleep", "0.4"], check=False)
     _route_all_to_dolby(state)

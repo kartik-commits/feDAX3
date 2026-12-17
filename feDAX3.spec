@@ -7,6 +7,7 @@ License:        MIT
 URL:            https://github.com/kartik-commits/feDAX3
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
+BuildRequires:  systemd-rpm-macros
 
 Requires:       python3
 Requires:       python3-gobject
@@ -56,6 +57,12 @@ Type=Application
 Categories=AudioVideo;Audio;Mixer;Settings;
 Keywords=Dolby;Atmos;DAX3;Equalizer;PipeWire;Audio;
 EOF
+
+%post
+%systemd_user_post fedax3-router.service
+
+%preun
+%systemd_user_preun fedax3-router.service
 
 %files
 %license LICENSE
