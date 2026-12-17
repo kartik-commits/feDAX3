@@ -3,8 +3,10 @@
 import json
 import os
 import subprocess
+import threading
+import time
 
-from .presets import BAND_FREQS, IEQ_PRESETS, save_state
+from .presets import BAND_FREQS, IEQ_PRESETS, load_state, save_state
 
 PROFILES_DIR = os.path.expanduser("~/.config/pipewire/filter-chain/profiles")
 CONF_LINK = os.path.expanduser("~/.config/pipewire/filter-chain.conf.d/10-dolby-atmos-dax3.conf")
@@ -385,7 +387,12 @@ def route_dolby_output(target_sink: str = "auto") -> None:
 def _route_all_to_dolby(state: dict) -> None:
     _remember_hw_sink(state)
     route_dolby_output(state.get("output_sink", "auto"))
-    subprocess.run(["pactl", "set-default-sink", "effect_input.dolby_dax3"], check=False)
+    try:
+        cur = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
+        if cur != "effect_input.dolby_dax3":
+            subprocess.run(["pactl", "set-default-sink", "effect_input.dolby_dax3"], check=False)
+    except Exception:
+        subprocess.run(["pactl", "set-default-sink", "effect_input.dolby_dax3"], check=False)
     try:
         sinks = _list_sinks()
         dolby_idx = next((idx for idx, name, _ in sinks if name == "effect_input.dolby_dax3"), None)
@@ -454,3 +461,53 @@ def apply_backend(state: dict) -> None:
     subprocess.run(["systemctl", "--user", "restart", "filter-chain.service"], check=False)
     subprocess.run(["sleep", "0.4"], check=False)
     _route_all_to_dolby(state)
+
+
+def watch_router() -> int:
+    """Persistent event-driven router with 150 ms debounce (zero per-event Python spawn)."""
+    for _ in range(16):
+        if os.path.exists(CONF_LINK) and any(n == "effect_input.dolby_dax3" for _, n, _ in _list_sinks()):
+            st = load_state()
+            if st.get("enabled", True):
+                _route_all_to_dolby(st)
+            break
+        time.sleep(0.5)
+
+    lock = threading.Lock()
+    timer: threading.Timer | None = None
+
+    def _run_route() -> None:
+        if not os.path.exists(CONF_LINK):
+            return
+        st = load_state()
+        if st.get("enabled", True):
+            _route_all_to_dolby(st)
+
+    def _schedule() -> None:
+        nonlocal timer
+        with lock:
+            if timer is not None:
+                timer.cancel()
+            timer = threading.Timer(0.15, _run_route)
+            timer.daemon = True
+            timer.start()
+
+    while True:
+        proc = subprocess.Popen(
+            ["pactl", "subscribe"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if (
+                "'new' on sink " in line
+                or "'change' on sink " in line
+                or "'new' on sink-input " in line
+                or "'change' on server " in line
+            ):
+                _schedule()
+        proc.wait()
+        time.sleep(1.0)

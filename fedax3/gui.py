@@ -9,7 +9,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from .backend import _route_all_to_dolby, apply_backend, list_hw_sinks, route_dolby_output
+from .backend import _route_all_to_dolby, apply_backend, list_hw_sinks, route_dolby_output, watch_router
 from .presets import (
     BAND_FREQS,
     BAND_GROUPS,
@@ -376,6 +376,8 @@ def run_cli(args: list[str]) -> int:
         if state.get("enabled", True):
             _route_all_to_dolby(state)
         return 0
+    if cmd == "--watch":
+        return watch_router()
     if cmd == "--status":
         print(f"Active profile: {state['active_profile']} ({'enabled' if state['enabled'] else 'disabled'})")
         svc = subprocess.run(["systemctl", "--user", "is-active", "filter-chain.service"], capture_output=True, text=True)
@@ -387,7 +389,7 @@ def run_cli(args: list[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 1 and argv[1] in ("--apply", "--off", "--status", "--route"):
+    if len(argv) > 1 and argv[1] in ("--apply", "--off", "--status", "--route", "--watch"):
         return run_cli(argv[1:])
     DolbyApp().run(None)
     return 0
