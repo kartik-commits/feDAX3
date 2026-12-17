@@ -28,6 +28,9 @@ class DolbyWindow(Adw.ApplicationWindow):
         self.state = load_state()
         self._loading = False
         self._apply_timer = None
+        self._sink_proc = None
+        self._sink_refresh_timer = None
+        self.connect("close-request", self._on_close_request)
 
         toolbar = Adw.ToolbarView()
         self.set_content(toolbar)
@@ -179,6 +182,48 @@ class DolbyWindow(Adw.ApplicationWindow):
             geq_box.append(group_col)
 
         self._sync_ui_from_state()
+        self._start_sink_watcher()
+
+    def _start_sink_watcher(self):
+        def worker():
+            try:
+                self._sink_proc = subprocess.Popen(
+                    ["pactl", "subscribe"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1,
+                )
+                assert self._sink_proc.stdout is not None
+                for line in self._sink_proc.stdout:
+                    if "'new' on sink " in line or "'remove' on sink " in line:
+                        GLib.idle_add(self._schedule_sink_refresh)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _schedule_sink_refresh(self):
+        if self._sink_refresh_timer is not None:
+            GLib.source_remove(self._sink_refresh_timer)
+        self._sink_refresh_timer = GLib.timeout_add(150, self._do_sink_refresh)
+        return False
+
+    def _do_sink_refresh(self):
+        self._sink_refresh_timer = None
+        was_loading = self._loading
+        self._loading = True
+        self._refresh_output_devices()
+        self._loading = was_loading
+        return False
+
+    def _on_close_request(self, *_args):
+        if self._sink_proc is not None:
+            try:
+                self._sink_proc.terminate()
+            except Exception:
+                pass
+        return False
 
     def _make_feature_row(self, title: str, subtitle: str, lo: float, hi: float, step: float):
         row = Adw.SwitchRow(title=title, subtitle=subtitle)
