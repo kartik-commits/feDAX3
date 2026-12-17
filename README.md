@@ -20,7 +20,7 @@ Built by reverse-engineering the DAX3 (`3.2.1`) tuning profiles (`dax-default.xm
 ## Project Layout
 - `fedax3/` — Python package (`presets.py`, `backend.py`, `gui.py`)
 - `dolby-atmos-gui` — GUI & CLI entrypoint
-- `dolby-profile` — CLI wrapper (`dynamic|movie|music|custom|off|status`)
+- `dolby-profile` — CLI wrapper (`dynamic|movie|music|custom|next|toggle|off|status`)
 - `assets/fedax3.svg` — Application icon
 - `install.sh` / `uninstall.sh` — Fedora installer & uninstaller
 
@@ -44,7 +44,7 @@ chmod +x install.sh uninstall.sh
   ```
 - CLI switcher:
   ```bash
-  dolby-profile <dynamic|movie|music|custom|off|status>
+  dolby-profile <dynamic|movie|music|custom|next|toggle|off|status>
   ```
 
 ## Uninstall

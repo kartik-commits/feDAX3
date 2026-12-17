@@ -401,6 +401,18 @@ class DolbyApp(Adw.Application):
         win.present()
 
 
+def _notify(msg: str) -> None:
+    try:
+        subprocess.run(
+            ["notify-send", "-a", "Dolby Atmos DAX3", "-i", "fedax3", "-t", "2000", "Dolby Atmos DAX3", msg],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
 def run_cli(args: list[str]) -> int:
     cmd = args[0]
     state = load_state()
@@ -410,6 +422,27 @@ def run_cli(args: list[str]) -> int:
         save_state(state)
         apply_backend(state)
         print(f"Dolby Atmos DAX3 profile active: {args[1]}")
+        return 0
+    if cmd == "--toggle":
+        state["enabled"] = not state.get("enabled", True)
+        save_state(state)
+        apply_backend(state)
+        label = state["profiles"][state["active_profile"]]["label"]
+        msg = f"Enabled ({label})" if state["enabled"] else "Bypassed"
+        _notify(msg)
+        print(f"Dolby Atmos DAX3: {msg}")
+        return 0
+    if cmd == "--next":
+        order = ["dynamic", "movie", "music", "custom"]
+        cur = state.get("active_profile", "dynamic")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else order[0]
+        state["enabled"] = True
+        state["active_profile"] = nxt
+        save_state(state)
+        apply_backend(state)
+        label = state["profiles"][nxt]["label"]
+        _notify(f"Profile: {label}")
+        print(f"Dolby Atmos DAX3 profile active: {nxt}")
         return 0
     if cmd == "--off":
         state["enabled"] = False
@@ -434,7 +467,7 @@ def run_cli(args: list[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 1 and argv[1] in ("--apply", "--off", "--status", "--route", "--watch"):
+    if len(argv) > 1 and argv[1] in ("--apply", "--off", "--status", "--route", "--watch", "--toggle", "--next"):
         return run_cli(argv[1:])
     DolbyApp().run(None)
     return 0

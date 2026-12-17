@@ -8,7 +8,7 @@ fi
 
 usage() {
     cat <<EOF
-Usage: dolby-profile <dynamic|movie|music|custom|off|status>
+Usage: dolby-profile <dynamic|movie|music|custom|next|toggle|off|status>
 EOF
 }
 
@@ -20,6 +20,12 @@ fi
 case "$1" in
     dynamic|movie|music|custom)
         exec "$GUI_BIN" --apply "$1"
+        ;;
+    next)
+        exec "$GUI_BIN" --next
+        ;;
+    toggle)
+        exec "$GUI_BIN" --toggle
         ;;
     off)
         exec "$GUI_BIN" --off
